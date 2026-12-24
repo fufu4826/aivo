@@ -45,7 +45,7 @@ python <skill>/scripts/tts.py batch --voice Charon --style "..." --segments seg.
 
 - **Daily quota used up, or key rejected:** the script moves to the next key itself. Don't wait for the reset while another key works.
 - **Per-minute limit:** it waits as long as the API asks, then retries.
-- **Every key used up:** tell the user. Daily quota resets at midnight Pacific time (15:00 in Thailand, 14:00 during US daylight saving time). They can wait, add a key, or try `--model gemini-2.5-flash-preview-tts`, which has its own quota. That model ignores `--style`, so put the direction in the text: `Read this aloud as ...:` and then the script.
+- **Every key used up:** tell the user. Daily quota resets at midnight Pacific time (15:00 in Thailand, 14:00 during US daylight saving time). They can wait, add a key, or try `--model gemini-2.5-flash-preview-tts`, which has its own quota. Don't pass `--style` with that model (older models can reject it with HTTP 400); put the direction in the text: `Read this aloud as ...:` and then the script.
 - **HTTP 400:** the request is wrong, usually the voice or model name. Changing keys won't help.
 
 Gemini quota belongs to the Google Cloud project, so several keys from one project share one quota.
