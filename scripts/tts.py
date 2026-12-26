@@ -7,8 +7,10 @@ Key order (first found first, duplicates and empty slots dropped):
   3. ~/.aivo/.env (made by "setup"), or the files in GEMINI_KEYS_FILE ("path1;path2")
 On a daily-quota 429 or a rejected key the script moves to the next key at once.
 On a per-minute 429 it waits the "retry in Ns" the API gives, then tries the same key again.
-Keys that hit the daily quota are remembered until the next day in <temp>/aivo_state.json,
-as a short one-way fingerprint (never the key itself).
+Keys that hit the daily quota are noted until the next day in <temp>/aivo_state.json, as a short
+one-way fingerprint (never the key itself). The note only decides the order: noted keys are tried
+last, never skipped, because Google can free quota before the note expires. A key that works again
+loses its note. "No key left" is only reported after Google refused every key in this run.
 
 usage:
   python tts.py setup                                      # make the key file (6 slots) and open it
@@ -120,9 +122,20 @@ def _load_state():
     return {"day": _today(), "spent": {}}
 
 
-def _mark_spent(key, model):
+def _unmark_spent(key, model):
     name = _fingerprint(key)
     s = _load_state()
+    if name in s["spent"].get(model, []):
+        s["spent"][model].remove(name)
+        s.get("seen", {}).get(model, {}).pop(name, None)
+        STATE.write_text(json.dumps(s), encoding="utf-8")
+
+
+def _mark_spent(key, model, quota=""):
+    name = _fingerprint(key)
+    s = _load_state()
+    s.setdefault("seen", {}).setdefault(model, {})[name] = {
+        "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "quota": quota}
     s["spent"].setdefault(model, [])
     if name not in s["spent"][model]:
         s["spent"][model].append(name)
@@ -142,22 +155,24 @@ def pcm_to_wav(pcm, rate=24000):
 class Rotator:
     def __init__(self, model):
         self.model = model
-        spent = set(_load_state()["spent"].get(model, []))
-        self.keys = [k for k in load_keys() if _fingerprint(k[1]) not in spent]
-        self.dead = set()
-        if not self.keys:
-            raise AllKeysExhausted(f"every key already hit today's quota for {model}")
+        spent = _load_state()["spent"].get(model, [])
+        # noted keys go last but are still tried: the note may be out of date
+        self.keys = sorted(load_keys(), key=lambda k: _fingerprint(k[1]) in spent)
+        self.dead = {}
         self.i = 0
+        if _fingerprint(self.keys[0][1]) in spent:
+            print(f"  every key was noted as full for {model} earlier; asking Google again", flush=True)
 
     def current(self):
         return self.keys[self.i]
 
     def next(self, reason):
         name = self.keys[self.i][0]
-        self.dead.add(name)
+        self.dead[name] = reason
         alive = [j for j, k in enumerate(self.keys) if k[0] not in self.dead]
         if not alive:
-            raise AllKeysExhausted(f"all {len(self.keys)} keys are used up or rejected for {self.model}")
+            raise AllKeysExhausted(f"no key left for {self.model}, Google refused all {len(self.keys)} just now: "
+                                   + "; ".join(f"{n}: {r}" for n, r in self.dead.items()))
         self.i = alive[0]
         print(f"  {name}: {reason} -> switching to {self.keys[self.i][0]}", flush=True)
 
@@ -179,12 +194,13 @@ class Rotator:
             try:
                 with urllib.request.urlopen(req, timeout=240) as resp:
                     data = json.loads(resp.read())
+                _unmark_spent(key, self.model)
                 break
             except urllib.error.HTTPError as e:
                 msg = e.read().decode("utf-8", "replace")
                 if e.code == 429:
                     if re.search(r"per ?day|PerDay|daily", msg, re.I):
-                        _mark_spent(key, self.model)
+                        _mark_spent(key, self.model, ",".join(sorted(set(re.findall(r'"quotaId":\s*"([^"]+)"', msg)))))
                         self.next("daily quota used up")
                         minute_waits = 0
                         continue
@@ -258,18 +274,23 @@ def cmd_setup(a):
 
 
 def cmd_check(_a):
-    spent = _load_state()["spent"]
+    state = _load_state()
+    spent, seen = state["spent"], state.get("seen", {})
     for name, key in load_keys():
         try:
             req = urllib.request.Request(MODELS_URL, headers={"x-goog-api-key": key})
             with urllib.request.urlopen(req, timeout=20) as r:
                 n = sum("tts" in m["name"] for m in json.load(r).get("models", []))
-            used = [m for m, names in spent.items() if _fingerprint(key) in names]
-            print(f"{name}: OK, {n} TTS models" + (f" | quota used today: {', '.join(used)}" if used else ""))
+            fp = _fingerprint(key)
+            used = [m + (f" at {seen[m][fp]['at']}" if fp in seen.get(m, {}) else "")
+                    for m, names in spent.items() if fp in names]
+            print(f"{name}: OK, {n} TTS models" + (f" | noted as full earlier: {', '.join(used)}" if used else ""))
         except urllib.error.HTTPError as e:
             print(f"{name}: HTTP {e.code} (not usable)")
         except Exception as e:
             print(f"{name}: {type(e).__name__}")
+    if any(spent.values()):
+        print("note: 'noted as full' is a local record, not a live answer. say and batch still try those keys.")
 
 
 def cmd_say(a):

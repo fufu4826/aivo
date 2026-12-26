@@ -36,7 +36,7 @@ python <skill>/scripts/tts.py say   --voice Fenrir --style "..." --text "สว�
 python <skill>/scripts/tts.py batch --voice Charon --style "..." --segments seg.json --outdir voice/ --skip-existing
 ```
 
-- `check` lists each key by name. It uses no TTS quota, and it cannot tell how much quota is left.
+- `check` lists each key by name. It uses no TTS quota, and it cannot tell how much quota is left. "Noted as full earlier" is a local record, not a live answer.
 - `seg.json` is `[{"id": "a", "text": "...", "style": "optional"}, ...]`, one WAV per id. `--only a,c` records only those ids. `--skip-existing` leaves finished parts alone, so a re-run after a failure spends no extra calls.
 - Output is normally 24 kHz mono WAV.
 - After recording, check that each file exists and has a sensible length, then let the user listen before recording a long script in the same voice.
@@ -45,7 +45,8 @@ python <skill>/scripts/tts.py batch --voice Charon --style "..." --segments seg.
 
 - **Daily quota used up, or key rejected:** the script moves to the next key itself. Don't wait for the reset while another key works.
 - **Per-minute limit:** it waits as long as the API asks, then retries.
-- **Every key used up:** tell the user. Daily quota resets at midnight Pacific time (15:00 in Thailand, 14:00 during US daylight saving time). They can wait, add a key, or try `--model gemini-2.5-flash-preview-tts`, which has its own quota. Don't pass `--style` with that model (older models can reject it with HTTP 400); put the direction in the text: `Read this aloud as ...:` and then the script.
+- **Is the quota really full?** Only say so after `say` or `batch` ended with `no key left`, which means Google just refused every key. Never say it, or pause a job until the reset time, from `check` or the local record alone. Keys noted as full are tried last, not skipped, since Google can free quota early.
+- **Every key used up:** tell the user. Daily quota normally resets at midnight Pacific time (15:00 in Thailand, 14:00 during US daylight saving time). They can wait, add a key, or try `--model gemini-2.5-flash-preview-tts`, which has its own quota. Don't pass `--style` with that model (older models can reject it with HTTP 400); put the direction in the text: `Read this aloud as ...:` and then the script.
 - **HTTP 400:** the request is wrong, usually the voice or model name. Changing keys won't help.
 
 Gemini quota belongs to the Google Cloud project, so several keys from one project share one quota.
